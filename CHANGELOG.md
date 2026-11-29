@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.12
+
+- **A broken page on an Echo comes back fresh:** the TECHO5 dashboard server keeps a page warm for 5 minutes and hands the very same page back when the Echo asks again, also after the Echo restarted. A page that broke while loading (Home Assistant's "Configuration error" when a card could not load) therefore stayed broken, and the watchdog gave up. Before it restarts an Echo, the watchdog now switches the Echo's dashboard off for 7 minutes, so the server loads the page anew, then switches it on again and restarts the Echo. The keep-alive check leaves the Echo alone while it rests.
+
 ## 1.0.11
 
 - **Fixes the memory growth for good:** each photo is now fetched and decoded in a small worker that the card ends right after the photo. Chrome keeps every Blob in its main process until the page that made it collects its garbage, and a quiet display page hardly ever does that. 1.0.10 only made this rarer, so on an Echo with TECHO5 the dashboard server still grew by about 145 MB an hour. Ending the worker frees its Blob at once, every time.
