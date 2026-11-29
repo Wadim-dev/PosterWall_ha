@@ -526,7 +526,15 @@ async def test_screens_never_hang(hass: HomeAssistant, loaded: MockConfigEntry, 
         await dog.async_check(now + timedelta(minutes=6))
         assert not calls
         await dog.async_check(now + timedelta(minutes=10))
-        assert calls == ["button.press"] and dog.restarts == 2
+        # … after its dashboard was off long enough for the dashboard server to load the page anew
+        assert calls == ["select.select_option"] and dog.restarts == 2
+        from custom_components.posterwall.devices import needs_restart, resting
+        assert resting(hass, screen) and not needs_restart(hass, screen)
+        await dog.async_check(now + timedelta(minutes=10))  # asked again while it rests: nothing more
+        assert calls == ["select.select_option"]
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=8))
+        await hass.async_block_till_done()
+        assert calls[-1] == "button.press" and not resting(hass, screen)
         # then it gets time to come back before it starts over
         calls.clear()
         await dog.async_check(now + timedelta(minutes=20))
@@ -691,7 +699,9 @@ async def test_no_endless_restarts(hass: HomeAssistant, loaded: MockConfigEntry,
 
     with patch("custom_components.posterwall.devices.asyncio.sleep"):
         wall.screens_alive.clear()
-        await run(0, 40, ok=False)  # first round: the Echo restarts once
+        await run(0, 40, ok=False)  # first round: the Echo restarts once (after its dashboard rested)
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=8))
+        await hass.async_block_till_done()
         assert presses == ["button.show8_restart"] and dog.rounds == 1
         # the Echo is starting: nothing to watch, nothing forgotten
         hass.states.async_set("select.show8_dashboard", "unavailable")

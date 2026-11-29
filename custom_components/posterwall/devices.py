@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 import logging
 from typing import Any
 
@@ -20,6 +21,7 @@ from homeassistant.const import STATE_IDLE, STATE_OFF
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.util import slugify
 
@@ -36,6 +38,14 @@ TECHO5_SHOW = "_dashboard_to_show"
 TECHO5_MODE = "_dashboard"
 TECHO5_IDLE = "_dashboard_when_idle"
 STREAMED = "Streamed"
+TECHO5_OFF = "Off"
+# A dashboard server (dashcast) keeps a page it no longer streams warm for 5 minutes and hands the
+# very same page back when the Echo asks again - also after the Echo restarted. A page that broke
+# while loading (a card that could not load) would come back broken every time. The Echo's dashboard
+# is switched off for longer than that (its stream ends a minute after it is not shown), so the next
+# start loads the page anew.
+FRESH_WAIT = timedelta(minutes=7)
+RESTING = "resting"  # hass.data[DOMAIN]: screens whose dashboard is off for a fresh start
 
 
 @dataclass(slots=True)
@@ -203,6 +213,39 @@ def _restart_button(hass: HomeAssistant, device_id: str | None) -> str | None:
                  if e.domain == "button" and (e.device_class or e.original_device_class) == "restart" and not e.disabled), None)
 
 
+def resting(hass: HomeAssistant, screen_id: str) -> bool:
+    """The screen's dashboard is off for a while so its page loads anew (async_fresh_screen)."""
+    return screen_id in hass.data.get(DOMAIN, {}).get(RESTING, {})
+
+
+async def async_fresh_screen(hass: HomeAssistant, entry_id: str, screen_id: str) -> bool:
+    """Echo with TECHO5: dashboard off for FRESH_WAIT, then on again and the Echo restarted.
+
+    The page then loads anew on the dashboard server instead of coming back from its warm tabs.
+    False when the screen cannot do that (not an Echo, no "Off" choice): restart it the usual way.
+    """
+    kind, _, target = screen_id.partition(":")
+    mode_id = target.removesuffix(TECHO5_SHOW) + TECHO5_MODE
+    mode = hass.states.get(mode_id)
+    if kind != KIND_TECHO5 or mode is None or TECHO5_OFF not in (mode.attributes.get("options") or []):
+        return False
+    waiting: dict[str, Any] = hass.data.setdefault(DOMAIN, {}).setdefault(RESTING, {})
+    if screen_id in waiting:
+        return True
+    await hass.services.async_call("select", "select_option", {"entity_id": mode_id, "option": TECHO5_OFF}, blocking=True)
+
+    async def back(_now: datetime) -> None:
+        waiting.pop(screen_id, None)
+        try:
+            await async_show(hass, entry_id, screen_id)
+            await async_reload_screen(hass, entry_id, screen_id, device=True)
+        except Exception as err:  # the keep-alive check brings it back otherwise
+            _LOGGER.warning("PosterWall: %s could not be started again: %s", screen_id, err)
+
+    waiting[screen_id] = async_call_later(hass, FRESH_WAIT, back)
+    return True
+
+
 async def async_reload_screen(hass: HomeAssistant, entry_id: str, screen_id: str, *, device: bool = False) -> None:
     """Load the wall on a screen from scratch (a hung page or stream); device=True restarts the device itself."""
     kind, _, target = screen_id.partition(":")
@@ -232,6 +275,8 @@ async def async_reload_screen(hass: HomeAssistant, entry_id: str, screen_id: str
 def needs_restart(hass: HomeAssistant, screen_id: str) -> bool:
     """A kept screen shows something else (Cast: only when it is free – never interrupts music or a video)."""
     kind, _, target = screen_id.partition(":")
+    if resting(hass, screen_id):
+        return False
     if kind == KIND_TECHO5:
         state = hass.states.get(target)
         mode = hass.states.get(target.removesuffix(TECHO5_SHOW) + TECHO5_MODE)

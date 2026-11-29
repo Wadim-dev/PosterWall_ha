@@ -2,7 +2,9 @@
 
 Every display page reports when it pinned a photo (or sleeps at night). When fewer pages report
 than kept screens are on, the pages are told to load again; if that does not help, the screens
-are restarted (Echo: dashboard closed and opened, Fully Kiosk: page loaded again).
+are restarted (Echo: dashboard closed and opened, Fully Kiosk: page loaded again), at last the
+devices themselves (Echo: dashboard off for a few minutes so its server loads the page anew, then
+on again and the Echo restarted).
 """
 
 from __future__ import annotations
@@ -17,7 +19,17 @@ from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_DEVICES, DOMAIN
-from .devices import KIND_FULLY, KIND_TECHO5, STREAMED, TECHO5_MODE, TECHO5_SHOW, async_reload_screen, dashboard_title, find_screens
+from .devices import (
+    KIND_FULLY,
+    KIND_TECHO5,
+    STREAMED,
+    TECHO5_MODE,
+    TECHO5_SHOW,
+    async_fresh_screen,
+    async_reload_screen,
+    dashboard_title,
+    find_screens,
+)
 
 if TYPE_CHECKING:
     from .wall import PosterWall
@@ -111,7 +123,7 @@ class Watchdog:
             if self.device_at is None or now - self.device_at >= DEVICE_WINDOW:
                 _LOGGER.warning("PosterWall %s: still no new photos, restarting the devices %s", wall.entry.title, ", ".join(expected))
                 self.device_at = now
-                await async_restart_screens(self.hass, wall, expected, device=True)
+                await async_restart_screens(self.hass, wall, expected, device=True, fresh=True)
             else:
                 _LOGGER.info("PosterWall %s: devices were restarted lately, not again", wall.entry.title)
         elif self.step == 3 and since >= PAUSE:
@@ -139,10 +151,16 @@ class Watchdog:
         self.step = self.rounds = 0
 
 
-async def async_restart_screens(hass: HomeAssistant, wall: PosterWall, screens: list[str], *, device: bool = False) -> None:
-    """Restart screens one after another; one that fails does not stop the others."""
+async def async_restart_screens(hass: HomeAssistant, wall: PosterWall, screens: list[str], *, device: bool = False,
+                                fresh: bool = False) -> None:
+    """Restart screens one after another; one that fails does not stop the others.
+
+    fresh: an Echo's page is also loaded anew on its dashboard server (dashboard off for a while first).
+    """
     for screen in screens:
         try:
+            if fresh and await async_fresh_screen(hass, wall.entry.entry_id, screen):
+                continue
             await async_reload_screen(hass, wall.entry.entry_id, screen, device=device)
         except Exception as err:
             _LOGGER.warning("PosterWall %s: %s could not be restarted: %s", wall.entry.title, screen, err)
